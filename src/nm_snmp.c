@@ -129,6 +129,8 @@ u_char *usmUserEngineID = NULL;
 
 #define MAX_PACKET_LENGTH PACKET_LENGTH
 
+#define MAX_HOST_LEN 255
+
 /*-----------------------------------------------------------------------------
  * Functions copied from net-snmp library.
  *  - We need them in order to process traps.
@@ -681,6 +683,8 @@ static void nm_snmp_trap(lua_State *L, u_char *packet, int length, struct sockad
 #endif
 static Tsession *nm_snmp_getsession(lua_State *L);
 
+static size_t nm_snmp_getcolonpos(const char *peername);
+
 /*-----------------------------------------------------------------------------
  * Function wrapped to Lua
  *----------------------------------------------------------------------------*/
@@ -723,6 +727,8 @@ static int nm_snmp_open(lua_State *L) {
   struct in_addr peer_addr;
   char *Apsz, *Xpsz;
 
+  double timeout_with_decimals = 0;
+
   /* Get a table from Lua stack */
   if (!lua_istable(L, -1)) {
     lua_pushnil(L);
@@ -759,7 +765,7 @@ static int nm_snmp_open(lua_State *L) {
     lua_pushstring(L, "user");
     lua_gettable(L, -2);
     if (!lua_isnil(L, -1)){
-      nm_cmu_session.securityName = (char *) lua_tostring(L, -1);
+      nm_cmu_session.securityName = (const char *) lua_tostring(L, -1);
       nm_cmu_session.securityNameLen = strlen(lua_tostring(L, -1));
     }
     lua_remove(L,-1);
@@ -775,22 +781,45 @@ static int nm_snmp_open(lua_State *L) {
     /*
      *  Authentication Protocol
      */
+
     lua_pushstring(L, "authType");
     lua_gettable(L, -2);
     if (!lua_isnil(L, -1)){
       if (!strcmp(lua_tostring(L, -1), "MD5")){
-	nm_cmu_session.securityAuthProto = usmHMACMD5AuthProtocol;
-	nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_MD5_LEN;
-      } else if (!strcmp(lua_tostring(L, -1), "SHA")){
-	nm_cmu_session.securityAuthProto = usmHMACSHA1AuthProtocol;
-	nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_SHA_LEN;
-      } else if (!strcmp(lua_tostring(L, -1), "NOAUTH")){
-	nm_cmu_session.securityAuthProto = usmHMACSHA1AuthProtocol;
-	nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_NOAUTH_LEN;
+        nm_cmu_session.securityAuthProto = usmHMACMD5AuthProtocol;
+        nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_MD5_LEN;
+      }
+      else if (!strcmp(lua_tostring(L, -1), "SHA")){
+        nm_cmu_session.securityAuthProto = usmHMACSHA1AuthProtocol;
+        nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_SHA_LEN;
+      }
+#ifdef HAVE_EVP_SHA224
+      else if (!strcmp(lua_tostring(L, -1), "SHA-224")){
+        nm_cmu_session.securityAuthProto = usmHMAC128SHA224AuthProtocol;
+        nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_SHA_LEN;
+      }
+      else if (!strcmp(lua_tostring(L, -1), "SHA-256")){
+        nm_cmu_session.securityAuthProto = usmHMAC192SHA256AuthProtocol;
+        nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_SHA_LEN;
+      }
+#endif
+#ifdef HAVE_EVP_SHA384
+      else if (!strcmp(lua_tostring(L, -1), "SHA-384")){
+        nm_cmu_session.securityAuthProto = usmHMAC256SHA384AuthProtocol;
+        nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_SHA_LEN;
+      }
+      else if (!strcmp(lua_tostring(L, -1), "SHA-512")){
+        nm_cmu_session.securityAuthProto = usmHMAC384SHA512AuthProtocol;
+        nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_SHA_LEN;
+      }
+#endif
+      else if (!strcmp(lua_tostring(L, -1), "NOAUTH")){
+        nm_cmu_session.securityAuthProto = usmHMACSHA1AuthProtocol;
+        nm_cmu_session.securityAuthProtoLen = USM_AUTH_PROTO_NOAUTH_LEN;
       }
     }
     lua_remove(L, -1);
-    
+
     /*
      *  Encryption Protocol
      */
@@ -805,12 +834,22 @@ static int nm_snmp_open(lua_State *L) {
       }
 #endif
       else if (!strcmp(lua_tostring(L, -1), "AES")){
-	nm_cmu_session.securityPrivProto = usmAESPrivProtocol;
-	nm_cmu_session.securityPrivProtoLen = USM_PRIV_PROTO_AES_LEN;
+        nm_cmu_session.securityPrivProto = usmAESPrivProtocol;
+        nm_cmu_session.securityPrivProtoLen = USM_PRIV_PROTO_AES_LEN;
       }
+#ifdef NETSNMP_DRAFT_BLUMENTHAL_AES_04
+      else if (!strcmp(lua_tostring(L, -1), "AES-192")){
+        nm_cmu_session.securityPrivProto = usmAES192PrivProtocol;
+        nm_cmu_session.securityPrivProtoLen = USM_PRIV_PROTO_AES_LEN;
+      }
+      else if (!strcmp(lua_tostring(L, -1), "AES-256")){
+        nm_cmu_session.securityPrivProto = usmAES256PrivProtocol;
+        nm_cmu_session.securityPrivProtoLen = USM_PRIV_PROTO_AES_LEN;
+      }
+#endif
       else if (!strcmp(lua_tostring(L, -1), "NOAUTH")){
-	nm_cmu_session.securityPrivProto = usmNoPrivProtocol;
-	nm_cmu_session.securityPrivProtoLen = USM_PRIV_PROTO_NOPRIV_LEN;
+        nm_cmu_session.securityPrivProto = usmNoPrivProtocol;
+        nm_cmu_session.securityPrivProtoLen = USM_PRIV_PROTO_NOPRIV_LEN;
       }
     }
     lua_remove(L, -1);
@@ -915,11 +954,12 @@ static int nm_snmp_open(lua_State *L) {
 
   lua_pushstring(L, "timeout");
   lua_gettable(L, -2);
-  nm_cmu_session.timeout = lua_tonumber(L, -1);
+  /* Accept timeout with decimals */
+  timeout_with_decimals = lua_tonumber(L, -1);
   lua_remove(L, -1);
 
   /* timeout in microseconds */
-  nm_cmu_session.timeout *= DEFAULT_TIMEOUT;
+  nm_cmu_session.timeout = timeout_with_decimals * DEFAULT_TIMEOUT;
 
   lua_pushstring(L, "retries");
   lua_gettable(L, -2);
@@ -937,11 +977,20 @@ static int nm_snmp_open(lua_State *L) {
     flg_nopeer = TRUE;
     peer_addr.s_addr = 0;
   } else {
+    /* Check whether peername is in the format 'host' or 'host:port' */
+    char host[MAX_HOST_LEN+1] = "";
+    const size_t host_len = nm_snmp_getcolonpos(peername);
     flg_nopeer = FALSE;
-    if (inet_aton((const char *) peername, &peer_addr) == 0){
+    if (host_len > MAX_HOST_LEN) {
+      lua_pushnil(L);
+      lua_pushstring(L, "snmp: host name too long");
+      return 2;
+    }
+    strncpy(host, peername, host_len);
+    if (inet_aton((const char *) host, &peer_addr) == 0){
       /* invalid dot notation - try to resolve dns */
       struct hostent *hp;
-      if ((hp = gethostbyname(peername)) == NULL) {
+      if ((hp = gethostbyname(host)) == NULL) {
         lua_pushnil(L);
         lua_pushstring(L, "snmp: bad peer address");
         return 2;
@@ -1033,7 +1082,7 @@ static int nm_snmp_open(lua_State *L) {
   nm_session->L = L;
   nm_cmu_session.callback_magic = (void *)nm_session;
 #ifdef REMOVE_THIS_2
-  netsnmp_ds_set_int(NETSNMP_DS_LIBRARY_ID, NETSNMP_DS_LIB_DEFAULT_PORT, 
+  netsnmp_ds_set_int(NETSNMP_DS_LIBRARY_ID, NETSNMP_DS_LIB_DEFAULT_PORT,
   		     nm_cmu_session.remote_port);
 #endif
   nm_session->cmu_session = snmp_open(&nm_cmu_session);
@@ -2431,6 +2480,7 @@ static void nm_snmp_config_parser(const char *token, char *line)
  *----------------------------------------------------------------------------*/
 static int nm_snmp_init(lua_State *L){
   int i;
+  int LUA_SNMP_MIBS = -1;
   struct config_line *cl;
 
   lua_ref = L;
@@ -2442,8 +2492,8 @@ static int nm_snmp_init(lua_State *L){
 
   /* option allowing to NOT load mibs */
   lua_getglobal(L, "LUA_SNMP_MIBS");
-  int LUA_SNMP_MIBS = (int)(lua_isnil(L, -1) ||
-                            lua_toboolean(L, -1));
+  LUA_SNMP_MIBS = (int)(lua_isnil(L, -1) ||
+                        lua_toboolean(L, -1));
   lua_pop(L, 1);
 
   for (i=1; ;i++){
@@ -3048,9 +3098,17 @@ static const luaL_Reg funcs[] = {
 
 extern const luaL_Reg mibfuncs[];
 
-#define luaopen_snmpcore luaopen_snmp_core
+/*
+  TODO: When using './configure --libname=SOME_NAME', this file must be patched, changing the define:
+  #define luaopen_luasnmpcore luaopen_luasnmp_core => #define luaopen_$SOME_NAMEcore luaopen_$SOME_NAME_core
+*/
+#define luaopen_luasnmpcore luaopen_luasnmp_core
 
-LUALIB_API int luaopen_snmp_core(lua_State *L) {
+/*
+  TODO: When using './configure --libname=SOME_NAME', this file must be patched, changing the method name:
+  LUALIB_API int luaopen_luasnmp_core(lua_State *L) => LUALIB_API int luaopen_$SOME_NAME_core(lua_State *L)
+*/
+LUALIB_API int luaopen_luasnmp_core(lua_State *L) {
 #if LUA_VERSION_NUM > 501
   lua_newtable(L);                     /* mtab */
   luaL_setfuncs(L, funcs, 0); 
@@ -3111,3 +3169,13 @@ static Tsession *nm_snmp_getsession(lua_State *L) {
   return(nxt_sess);
 }
 
+/*-----------------------------------------------------------------------------
+ * nm_snmp_getcolonpos
+ *
+ *  Return   : Index of colon separator if found, MAX_HOST_LEN if not found.
+ *  Function : This function is used to extract 'host' if 'peername' is in the format 'host:port'.
+ *----------------------------------------------------------------------------*/
+size_t nm_snmp_getcolonpos(const char *peername) {
+  const char *pos = strchr(peername, ':');
+  return (pos ? (int)(pos - peername) : MAX_HOST_LEN);
+}

@@ -1,13 +1,689 @@
-#! /bin/sh
-case `uname` in
-     Linux)
-       cp -i config.linux config
-       echo "Copied: config.linux => config"
-     ;;
-     *)
-       cp -i config.cygwin config
-       echo "Copied: config.cygwin => config"
-     ;;
+#! /usr/bin/env bash
+
+# Configure script to optionally add/override variables to the end of the 'config' file.
+
+SCRIPT_NAME=$(readlink -f "$0")
+SCRIPT_PATH=$(dirname "${SCRIPT_NAME}")
+
+# Set some variable which are used also in the help message.
+# --------------------------------------------------------------------------------
+LIBNAME_DEFAULT=luasnmp
+UNAME="$(uname)"
+# Prefix is either '/usr' (Linux) or '/usr/local' (other platforms) by default.
+PREFIX=/usr/local
+if [ "$UNAME" = Linux ] ; then PREFIX=/usr; fi
+# Shared lib file extension
+EXT=so
+if [ "$UNAME" = Cygwin ] ; then EXT=dll; fi
+LIBFILENAME_DEFAULT="core.${EXT}"
+
+usage() {
+
+cat <<HEREDOC
+
+Description:
+  This script adds configuration variables to the end of the existing file 'config',
+  which has the effect of overriding the hardcoded variables defined in 'config'.
+  The 'config' may always be tweaked manually, either with or without running this script.
+
+  When done, run 'make' and 'make install' to compile and install '$LIBNAME_DEFAULT', respectively.
+
+  As for any Lua module: If '$LIBNAME_DEFAULT' is installed in a custom path, don't forget to include that path
+  in 'package.path'/'package.cpath' in the calling script.
+
+  NOTE:
+  This script allows using custom paths for both Lua and Net-SNMP.
+  If the Net-SNMP libraries are installed in a custom (non-default) path,
+  the '$LIBNAME_DEFAULT' 'snmp/core.so' module is linked with the 'rpath' linker directive.
+  This avoids the need of setting LD_LIBRARY_PATH.
+
+  NOTE about '$LIBNAME_DEFAULT' as a Nmap/NSE module:
+  As any Lua module, '$LIBNAME_DEFAULT' may be used within a Nmap NSE script.
+  If this is the intended primary usage for '$LIBNAME_DEFAULT', the '--use-nmap' option (disabled by default)
+  adapts the '$LIBNAME_DEFAULT' installation to Nmap.
+
+  To use '--use-nmap', Nmap has to be built from source, and the Nmap source code tree
+  must be present on the system when building '$LIBNAME_DEFAULT'.
+  In this case, '$LIBNAME_DEFAULT' will use the required files 'lua.h', 'lauxlib.h' and 'lualib.a' from
+  the Nmap source code tree.
+  In this case, the 'lua' binary doesn't have to be present, as the
+  Nmap-embedded Lua interpreter is used instead.
+  With the option '--use-nmap', the Lua version will be deduced from the
+  command 'nmap --version' instead of from 'lua -v'.
+
+  On the other hand, if Nmap was installed as a *package*, the required files mention above
+  are probably NOT available, so the stand-alone Lua interpreter has to be installed separately.
+  In such a case, be sure that the installed version of Lua and the embedded Nmap Lua versions match.
+  Do NOT use '--use-nmap' in this case.
+  (The '$LIBNAME_DEFAULT' module can always be used as a NSE library anyway.)
+
+  Files were originale installed as 'snmp/core.so' and 'snmp.lua'.
+  Anyhow, this could be confusing and/or clash with the existing NSE 'snmp' module.
+  That is why files are installed as '$LIBNAME_DEFAULT/core.so' and '$LIBNAME_DEFAULT.lua' instead.
+  To install using the old naming convention, use the option '--libname=snmp'.
+
+Configuration:
+  -h, --help              display this help and exit
+
+Installation directories:
+  --prefix=PREFIX         install files in PREFIX
+                          [$PREFIX]
+
+By default, 'make install' will install '$LIBNAME_DEFAULT' in
+'/usr/local/lib' and '/usr/local/share'.  You can specify
+an installation prefix other than '/usr/local' using '--prefix',
+for instance '--prefix=$HOME'.
+
+By default, '$LIBNAME_DEFAULT' is installed in the following directory tree:
+
+    $PREFIX
+    ├── lib
+    │   └── lua
+    │       └── 5.4
+    │           └── luasnmp
+    │               └── core.so
+    └── share
+        ├── lua
+        │   └── 5.4
+        │       ├── luasnmp.lua
+        │       └── luatrapd.lua
+        └── doc
+            └── luasnmp/
+
+Fine tuning of the installation directories:
+  --libname=NAME          LuaSnmp common name [luasnmp]
+                          WARNING! Currently, if changing the default name, 'nm_snmp.c' has to be patched manually!
+  --libdir=DIR            Lua common module library dir [<PREFIX>/lib/lua/<LUA_VERSION>]
+  --libsubdir=DIR         LuaSnmp module subdirectory [<LIBNAME>]
+  --libfilename=FILENAME  LuaSnmp library file name [core.$EXT]
+  --sharedir=DIR          LuaSnmp script library dir [<PREFIX>/share/lua/<LUA_VERSION>]
+  --sharename=NAME        LuaSnmp script library name [<LIBNAME>.lua]
+  --sharenametrapd=NAME   LuaSnmp script 'trapd' library name [luatrapd.lua]
+  --docdir=DIR            LuaSnmp documentation [PREFIX/share/doc/<LIBNAME>]
+
+Compiler Options:
+  --with-cc=CC                    use CC to compile (default=gcc).
+  --with-linkcc=CC                use CC to link (default=gcc).
+  --with-ar=AR                    use AR as the archiver.
+  --with-cflags=CFLAGS            use CFLAGS as compile time arguments.
+  --with-ldflags=LDFLAGS          use LDFLAGS as link time arguments to ld.
+  --with-libs=LIBS                use LIBS as link time arguments to ld.
+  --use-nmap[=yes]                use an Nmap-embedded Lua interpreter instead (default=no)
+  --with-lua=LUA|NMAP             use LUA as Lua interpreter (default=lua, or lua\$LUAVERSION if LUAVERSION is set)
+                                  if an Nmap-embedded Lua interpreter is used instead (--use-nmap=yes)
+                                  the Lua source code included with the Nmap distribution will be used instead.
+                                  Note that Nmap must have been built from source for this option to work.
+                                  The '--with-luaincdir' should point to the 'lualib/' subdirectory within the Nmap distribution.
+  --with-luaversion=LUAVERSION    use an alternative LUAVERSION of the Lua interpreter (default=empty).
+  --with-luaincdir=LUAINC         use alternative path to Lua header files (default=$PREFIX/include/lua).
+  --with-lualibdir=LUALIB         use alternative path to Lua libraries (default=$PREFIX/lib).
+  --with-net-snmp-config=PATH     Use Net-SNMP's 'net-snmp-config' to get
+                                  compiler/linker directives for Net-SNMP.
+                                  [/usr/bin/net-snmp-config]
+  --with-net-snmp-lib-dir=PATH    Use an alternative path to 'libnetsnmp.so*', which is linked to 'snmp/core.so'.
+                                  Only use this option if 'net-snmp-config --libs' returns unexpected output (default=empty).
+
+Some influential environment variables:
+  CC          C compiler command
+  CFLAGS      C compiler flags
+  LDFLAGS     linker flags, e.g. -L<lib dir> if you have libraries in a
+              nonstandard directory <lib dir>
+  LIBS        libraries to pass to the linker, e.g. -l<library>
+  CPPFLAGS    (Objective) C/C++ preprocessor flags, e.g. -I<include dir> if
+              you have headers in a nonstandard directory <include dir>
+  CPP         C preprocessor
+
+HEREDOC
+
+}
+
+errmsg() {
+  if [ -n "$1" ];then
+    printf "\nERROR: %s\n" "$1"
+  fi
+
+cat <<HEREDOC
+
+Type
+
+./configure --help
+
+to see all options.
+
+HEREDOC
+
+  exit 1
+}
+
+# --------------------------------------------------------------------------------
+
+# --------------------------------------------------------------------------------
+# Parse and manage command-line options
+# --------------------------------------------------------------------------------
+# https://stackoverflow.com/questions/402377/using-getopts-to-process-long-and-short-command-line-options
+# https://stackoverflow.com/questions/1527049/how-can-i-join-elements-of-a-bash-array-into-a-delimited-string
+# Single-char join
+# function join_by { local IFS="$1"; shift; echo "$*"; }
+# Multi-char join
+function join_by {
+  local d=${1-} f=${2-}
+  if shift 2; then
+    printf %s "$f" "${@/#/$d}"
+  fi
+}
+
+function space_check {
+  if [[ "$1" = *" "* ]]; then
+    errmsg "The variable '$2' cannot contains spaces!"
+  fi
+}
+
+# Get optional argument
+# https://stackoverflow.com/questions/70591283/parsing-optional-and-not-optional-arguments
+function get_optional_arg {
+    if [[ $1 == *=* ]]; then
+        __=${1#*=}
+        return 1
+    elif [[ ${2+.} ]]; then
+        __=$2
+        return 0 # Tells that shift is needed
+    else
+        echo "No argument provided to option '$1'." >&2
+        exit 1
+    fi
+}
+
+long_options_with_args=(
+  "prefix"
+  "libname"
+  "libdir"
+  "libsubdir"
+  "libfilename"
+  "sharedir"
+  "sharename"
+  "sharenametrapd"
+  "docdir"
+  "with-cc"
+  "with-linkcc"
+  "with-ar"
+  "with-cflags"
+  "with-ldflags"
+  "with-libs"
+  "with-lua"
+  "with-luaversion"
+  "with-luaincdir"
+  "with-lualibdir"
+  "with-net-snmp-config"
+  "with-net-snmp-lib-dir"
+)
+long_options_with_optional_args=(
+  "use-nmap"
+)
+long_options_without_args=(
+  "help"
+)
+# Join all long options that require args.
+# Note the extra ':' at the end.
+long_options_with_args_concatenated=$(join_by ":," "${long_options_with_args[@]}"):
+long_options_with_optional_args_concatenated=$(join_by "::," "${long_options_with_optional_args[@]}")::
+long_options_without_args_concatenated=$(join_by "," "${long_options_without_args[@]}")
+long_options=${long_options_with_args_concatenated},${long_options_with_optional_args_concatenated},${long_options_without_args_concatenated}
+
+# Declare all short options as a single string.
+# Any short option that requires an argument should be followed by an ':' (none in this case).
+short_options="h"
+# options may be followed by one colon to indicate they have a required argument
+if ! options=$(getopt -o $short_options -l "$long_options" -- "$@")
+then
+  # something went wrong, getopt will put out an error message for us
+  exit 1
+fi
+
+set -- $options
+prefix=
+libname=
+libdir=
+libsubdir=
+libfilename=
+sharedir=
+sharename=
+sharenametrapd=
+docdir=
+cc=
+linkcc=
+ar=
+cflags=
+ldflags=
+libs=
+lua=
+luaversion=
+luaincdir=
+lualibdir=
+net_snmp_config=
+net_snmp_lib_dir=
+use_nmap=no
+while [ $# -gt 0 ]
+do
+    case $1 in
+      # for options with required arguments, an additional shift is required
+      --prefix                ) prefix="$2"          ; shift;;
+      --libname               ) libname="$2"         ; shift;;
+      --libdir                ) libdir="$2"          ; shift;;
+      --libsubdir             ) libsubdir="$2"       ; shift;;
+      --libfilename           ) libfilename="$2"     ; shift;;
+      --sharedir              ) sharedir="$2"        ; shift;;
+      --sharename             ) sharename="$2"       ; shift;;
+      --sharenametrapd        ) sharenametrapd="$2"  ; shift;;
+      --docdir                ) docdir="$2"          ; shift;;
+      --with-cc               ) cc="$2"              ; shift;;
+      --with-linkcc           ) linkcc="$2"          ; shift;;
+      --with-ar               ) ar="$2"              ; shift;;
+      --with-cflags           ) cflags="$2"          ; shift;;
+      --with-ldflags          ) ldflags="$2"         ; shift;;
+      --with-libs             ) libs="$2"            ; shift;;
+      --with-lua              ) lua="$2"             ; shift;;
+      --with-luaversion       ) luaversion="$2"      ; shift;;
+      --with-luaincdir        ) luaincdir="$2"       ; shift;;
+      --with-lualibdir        ) lualibdir="$2"       ; shift;;
+      --with-net-snmp-config  ) net_snmp_config="$2" ; shift;;
+      --with-net-snmp-lib-dir ) net_snmp_lib_dir="$2" ; shift;;
+      --use-nmap|--use-nmap=* ) get_optional_arg "$@" && shift; use_nmap=$__;;
+      -h|--help) usage ; exit 0;;
+      (--) shift; break;;
+      (-*) echo "$0: error - unrecognized option $1" 1>&2; exit 1;;
+      (*) break;;
+    esac
+    shift
+done
+
+# If '--help' option was given, this script exits here.
+
+USE_NMAP=0
+
+# Do some command-line check
+# Remove single quotes and convert all pathgs to absolute paths.
+if [ -n "$prefix" ];then
+   prefix=${prefix//\'/};
+   prefix="$(readlink -f "$prefix")"
+   PREFIX=$prefix
+fi
+
+if [ -n "$libname" ];then
+   libname=${libname//\'/};
+   LUASNMP_LIBNAME=$libname
+fi
+if [ -n "$libdir" ];then
+   libdir=${libdir//\'/};
+   libdir="$(readlink -f "$libdir")"
+   LUASNMP_LIBDIR=$libdir
+fi
+if [ -n "$libsubdir" ];then
+   libsubdir=${libsubdir//\'/};
+   LUASNMP_LIBSUBDIR=$libsubdir
+fi
+if [ -n "$libfilename" ];then
+   libfilename=${libfilename//\'/};
+   LUASNMP_LIBFILENAME=$libfilename
+fi
+if [ -n "$sharedir" ];then
+   sharedir=${sharedir//\'/};
+   sharedir="$(readlink -f "$sharedir")"
+   LUASNMP_SHAREDIR=$sharedir
+fi
+if [ -n "$sharename" ];then
+   sharename=${sharename//\'/};
+   LUASNMP_SHARENAME=$sharename
+fi
+if [ -n "$sharenametrapd" ];then
+   sharenametrapd=${sharenametrapd//\'/};
+   LUASNMP_SHARENAMETRAPD=$sharenametrapd
+fi
+if [ -n "$docdir" ];then
+   docdir=${docdir//\'/};
+   docdir="$(readlink -f "$docdir")"
+   LUASNMP_DOCDIR=$docdir
+fi
+if [ -n "$cc" ];then
+   cc=${cc//\'/};
+   cc="$(readlink -f "$cc")"
+fi
+if [ -n "$linkcc" ];then
+   linkcc=${linkcc//\'/};
+   linkcc="$(readlink -f "$linkcc")"
+fi
+if [ -n "$ar" ];then
+   ar=${ar//\'/};
+   ar="$(readlink -f "$ar")"
+fi
+if [ -n "$cflags" ];then
+   cflags=${cflags//\'/};
+   CFLAGS="$cflags"
+fi
+if [ -n "$ldflags" ];then
+   ldflags=${ldflags//\'/};
+   LDFLAGS="$ldflags"
+fi
+if [ -n "$libs" ];then
+   libs=${libs//\'/};
+   libs="$(readlink -f "$libs")"
+   LIBS="$libs"
+fi
+if [ -n "$lua" ];then
+  lua=${lua//\'/};
+  lua="$(readlink -f "$lua")"
+fi
+if [ -n "$luaversion" ];then
+   luaversion=${luaversion//\'/};
+fi
+if [ -n "$luaincdir" ];then
+   luaincdir=${luaincdir//\'/};
+   luaincdir="$(readlink -f "$luaincdir")"
+fi
+if [ -n "$lualibdir" ];then
+   lualibdir=${lualibdir//\'/};
+   lualibdir="$(readlink -f "$lualibdir")"
+fi
+if [ -n "$net_snmp_config" ];then
+   net_snmp_config=${net_snmp_config//\'/};
+   net_snmp_config="$(readlink -f "$net_snmp_config")"
+fi
+if [ -n "$net_snmp_lib_dir" ];then
+   net_snmp_lib_dir=${net_snmp_lib_dir//\'/};
+   net_snmp_lib_dir="$(readlink -f "$net_snmp_lib_dir")"
+fi
+if [ -n "$use_nmap" ];then
+   use_nmap=${use_nmap//\'/};
+fi
+
+if [ -z "$use_nmap" ] || [ "$use_nmap" = 'yes' ] || [ "$use_nmap" = '1' ];then
+  USE_NMAP=1
+fi
+
+# --------------------------------------------------------------------------------
+
+# --------------------------------------------------------------------------------
+# Get variables.
+# Try to autodetect the variables if they are not set explicit from the command-line.
+# --------------------------------------------------------------------------------
+if [ -n "$lua" ];then
+  LUA="$lua"
+  if [ ! -f "$LUA" ];then
+    errmsg "Cannot find the explicitly set Lua executable '$lua'! Specify another Lua executable path using the option '--with-lua=ANOTHER_LUA'."
+  fi
+  # Test if the given file is a Nmap executable
+  if [ $USE_NMAP -eq 1 ] ; then
+    NMAP="$LUA"
+    if ! "$NMAP" --version 2>&1 | grep -q -i -Po 'lib\Klua-\d.\d.\d'; then
+      errmsg "The explitly set Nmap executable '$NMAP' doesn't seem to be a valid Nmap executable! Specify a valid Nmap executable path using the option '--with-lua=VALID_NMAP'."
+    fi
+  # Test if the given file is a Lua executable
+  elif ! "$LUA" -v 2>&1 | grep -q Lua; then
+    errmsg "The explitly set Lua executable '$lua' doesn't seem to be a valid Lua interpreter! Specify a valid Lua executable path using the option '--with-lua=VALID_LUA'."
+  fi
+elif [ -n "$luaversion" ];then
+  LUA="$(which "lua${luaversion}")"
+  if [ -z "$LUA" ];then
+    errmsg "Cannot find Lua executable using the explicit version '$luaversion'! Specify the Lua executable path using the option '--with-lua=LUA'."
+  fi
+else
+  LUA="$(which lua)"
+  if [ -z "$LUA" ];then
+    errmsg "Cannot find any Lua executable in PATH! Either install Lua, or specify the Lua executable path using the option '--with-lua=LUA'."
+  fi
+fi
+
+# Lua versioning: 3 numbers separated by 2 dots, for example '5.4.8'.
+# Anyhow, internally, using '_VERSION', Lua only returns 2 numbers separated by 1 dot, i.e. '5.4'.
+# This is convenient when setting 'package.path' and 'package.cpath' to version-dependent paths from within Lua.
+# The numeric format is used to compare versions numerically.
+if [ $USE_NMAP -eq 1 ] ; then
+  LUA_VERSION_FULL="$("$NMAP" --version 2>&1 | grep -i -Po 'lib\Klua-\d.\d.\d' | cut -d- -f2)"        # 5.4.8
+else
+  LUA_VERSION_FULL="$("$LUA" -v 2>&1 | cut -d' ' -f2)"        # 5.4.8
+fi
+LUA_VERSION="$(echo "$LUA_VERSION_FULL" | cut -d'.' -f1-2)" # 5.4
+LUA_VERSION_NUMERIC="${LUA_VERSION//.}"                     # 54
+case "$LUA_VERSION_NUMERIC" in
+    ''|*[!0-9]*) errmsg "Cannot get Lua version! Specify the Lua version using the option '--with-luaversion=LUAVERSION'." ;;
+    *) : ;; # OK
 esac
-echo 'Please customize the file "config" to your needs.'
-echo 'Then build by executing "make".'
+# Get parent dir from Lua executable
+LUA_PREFIX_FROM_LUA_PATH=$(dirname "$(dirname "$LUA")")
+
+# Override LUA_PREFIX_FROM_LUA_PATH if it differs from PREFIX
+LUA_PREFIX=$LUA_PREFIX_FROM_LUA_PATH
+
+# Find Lua header files
+if [ -n "$luaincdir" ];then
+  LUA_INC="$luaincdir"
+else
+  LUA_INC="$LUA_PREFIX/include"
+fi
+if [ ! -e "$LUA_INC" ];then
+  EXTRA_MSG_FOR_NMAP=
+  if [ $USE_NMAP ] ; then
+    EXTRA_MSG_FOR_NMAP=" (This should probably be set to '/path/to/nmap-src/liblua/'.)"
+  fi
+  errmsg "The Lua include directory '$LUA_INC' does not exist! Use the option '--with-luaincdir=EXISTING_DIR'.$EXTRA_MSG_FOR_NMAP"
+fi
+LUA_INC=$(dirname "$(find "$LUA_INC" -name "lua.h")")
+
+# Find Lua library file, if any (older versions of Lua don't have any)
+if [ -n "$lualibdir" ];then
+  LUA_LIB="$lualibdir"
+else
+  LUA_LIB="$LUA_PREFIX/lib"
+fi
+if [ ! -e "$LUA_LIB" ];then
+  EXTRA_MSG_FOR_NMAP=
+  if [ $USE_NMAP ] ; then
+    EXTRA_MSG_FOR_NMAP=" (This should probably be set to '/path/to/nmap-src/liblua/'.)"
+  fi
+  # Make the fatal error conditional.
+  # Older Lua version may not have any liblua.a
+  # Only exit if '--with-lua=/tmp/bin/nmap' and/or '--with-lualibdir' were explicitly set.
+  if [ -n "$lualibdir" ] || [ $USE_NMAP ];then
+    errmsg "The Lua lib directory '$LUA_LIB' does not exist! Use the option '--with-lualibdir=EXISTING_DIR'.$EXTRA_MSG_FOR_NMAP"
+  fi
+fi
+LUA_LIB="$(find "$LUA_LIB" -name "liblua.a")"
+
+# Find 'net-snmp-config' executable
+if [ -n "$net_snmp_config" ];then
+  # First check if 'net-snmp-config' is explicitly set from the command-line.
+  NET_SNMP_CONFIG="$net_snmp_config"
+  if [ ! -f "$NET_SNMP_CONFIG" ];then
+    errmsg "Cannot find the explicitly set 'net-snmp-config' executable '$net_snmp_config'! Specify another 'net-snmp-config' executable using the option '--with-net-snmp-config=ANOTHER_NET_SNMP_CONFIG'."
+  fi
+  # Test if the given file is a Lua executable
+  if ! "$NET_SNMP_CONFIG" -v 2>&1 | grep -q net-snmp-config; then
+    errmsg "The explitly set 'net-snmp-config' executable '$net_snmp_config' doesn't seem to be valid! Specify a valid executable using the option '--with-net-snmp-config=VALID_NET_SNMP_CONFIG'."
+  fi
+else
+  # Then try to auto-detect 'net-snmp-config'.
+  NET_SNMP_CONFIG="$(which net-snmp-config)"
+  if [ -z "$NET_SNMP_CONFIG" ];then
+    errmsg "Cannot find any 'net-snmp-config' executable in PATH! Either install Net-SNMP, or specify '--with-net-snmp-config=NET_SNMP_CONFIG'."
+  fi
+fi
+
+# Find 'net-snmp' lib dir, so 'snmp/core.so' can link to 'libnetsnmp.so'.
+# The path should normally be obtained by 'net-snmp-config --libdir', but this option permits to override that path.
+if [ -n "$net_snmp_lib_dir" ];then
+  # First check if 'net-snmp-lib-dir' is explicitly set from the command-line.
+  NET_SNMP_LIB_DIR="$net_snmp_lib_dir"
+  if [ ! -e "$NET_SNMP_LIB_DIR" ];then
+    errmsg "Cannot find the explitly set 'net-snmp-lib-dir' directory '$net_snmp_lib_dir'! Specify another directory by using the option '--with-net-snmp-lib-dir=ANOTHER_NET_SNMP_LIB_DIR'."
+  fi
+  # Test if the given directory contains the library we need.
+  if [ -z "$(find "$NET_SNMP_LIB_DIR" -name "libnetsnmp.so*")" ]; then
+    errmsg "The explitly set 'net-snmp-lib-dir' directory '$net_snmp_lib_dir' doesn't seem to contain any Net-SNMP libraries! Specify a valid directory using the option '--with-net-snmp-lib-dir=VALID_NET_SNMP_LIB_DIR'."
+  fi
+else
+  # Try to auto-detect 'net-snmp-lib-dir'.
+  NET_SNMP_LIB_DIR="$("$NET_SNMP_CONFIG" --libdir | sed 's/-L//')"
+  if [ -z "$NET_SNMP_LIB_DIR" ];then
+    errmsg "Cannot obtain 'net-snmp-lib-dir' from '$NET_SNMP_CONFIG --libs', which is weird. Check your Net-SNMP installation."
+  fi
+fi
+
+# Set default LDFLAGS unless explicitly set.
+# Add 'net-snmp-lib-dir' to the runtime library search path, so 'snmp/core.so' can find 'libnetsnmp.so' without setting LD_LIBRARY_PATH.
+if [ -z "$LDFLAGS" ];then
+  LDFLAGS="$("$NET_SNMP_CONFIG" --ldflags) -O -shared -fPIC -Wl,-rpath,$NET_SNMP_LIB_DIR"
+fi
+
+# Do not override LIBS unless explicitly set.
+if [ -z "$LIBS" ];then
+  : # Do nothing
+fi
+
+# Libname : 'luasnmp' by default
+if [ -z "$LUASNMP_LIBNAME" ];then
+  LUASNMP_LIBNAME="$LIBNAME_DEFAULT"
+fi
+
+# 'luasnmp' lib install directory (.so/.dll extensions)
+if [ -z "$LUASNMP_LIBDIR" ];then
+  LUASNMP_LIBDIR="$PREFIX/lib/lua/$LUA_VERSION"
+fi
+# subdirectory for 'luasnmp': same as module name by default.
+if [ -z "$LUASNMP_LIBSUBDIR" ];then
+   LUASNMP_LIBSUBDIR="$LUASNMP_LIBNAME"
+fi
+# File name for module file name.
+if [ -z "$LUASNMP_LIBFILENAME" ];then
+   LUASNMP_LIBFILENAME="$LIBFILENAME_DEFAULT"
+fi
+
+# 'luasnmp' share install directory (.lua extensions)
+if [ -z "$LUASNMP_SHAREDIR" ];then
+  LUASNMP_SHAREDIR="$PREFIX/share/lua/$LUA_VERSION"
+fi
+if [ -z "$LUASNMP_SHARENAME" ];then
+  LUASNMP_SHARENAME="$LUASNMP_SHAREDIR/$LUASNMP_LIBNAME.lua"
+fi
+if [ -z "$LUASNMP_SHARENAMETRAPD" ];then
+  LUASNMP_SHARENAMETRAPD="$LUASNMP_SHAREDIR/luatrapd.lua"
+fi
+# 'luasnmp' docs
+if [ -z "$LUASNMP_DOCDIR" ];then
+  LUASNMP_DOCDIR="$PREFIX/share/doc/$LUASNMP_LIBNAME"
+fi
+
+# --------------------------------------------------------------------------------
+# Show settings
+# --------------------------------------------------------------------------------
+cat <<HEREDOC
+
+--------------------------------------------------------------------------------
+Settings:
+--------------------------------------------------------------------------------
+Command-line:
+--------------------------------------------------------------------------------
+prefix                 : $prefix
+libname                : $libname
+libdir                 : $libdir
+libsubdir              : $libsubdir
+libfilename            : $libfilename
+sharedir               : $sharedir
+sharename              : $sharename
+sharenametrapd         : $sharenametrapd
+docdir                 : $docdir
+cc                     : $cc
+linkcc                 : $linkcc
+ar                     : $ar
+cflags                 : $cflags
+ldflags                : $ldflags
+libs                   : $libs
+lua                    : $lua
+luaversion             : $luaversion
+luaincdir              : $luaincdir
+lualibdir              : $lualibdir
+net_snmp_config        : $net_snmp_config
+--------------------------------------------------------------------------------
+Auto-detected:
+--------------------------------------------------------------------------------
+PREFIX                 : $PREFIX
+LUASNMP_LIBNAME        : $LUASNMP_LIBNAME
+LUASNMP_LIBDIR         : $LUASNMP_LIBDIR
+LUASNMP_LIBSUBDIR      : $LUASNMP_LIBSUBDIR
+LUASNMP_LIBFILENAME    : $LUASNMP_LIBFILENAME
+LUASNMP_SHAREDIR       : $LUASNMP_SHAREDIR
+LUASNMP_SHARENAME      : $LUASNMP_SHARENAME
+LUASNMP_SHARENAMETRAPD : $LUASNMP_SHARENAMETRAPD
+LUASNMP_DOCDIR         : $LUASNMP_DOCDIR
+LUA                    : $LUA
+LUA_VERSION_FULL       : $LUA_VERSION_FULL
+LUA_VERSION            : $LUA_VERSION
+LUA_VERSION_NUMERIC    : $LUA_VERSION_NUMERIC
+LUA_PREFIX             : $LUA_PREFIX
+LUA_INC                : $LUA_INC
+LUA_LIB                : $LUA_LIB
+LDFLAGS                : $LDFLAGS
+LIBS                   : $LIBS
+NET_SNMP_CONFIG        : $NET_SNMP_CONFIG
+NET_SNMP_LIB_DIR       : $NET_SNMP_LIB_DIR
+EXT                    : $EXT
+--------------------------------------------------------------------------------
+Environment variables (normally set from the command-line or in the shell):
+--------------------------------------------------------------------------------
+CC                     : $CC
+CFLAGS                 : $CFLAGS
+LDFLAGS                : $LDFLAGS
+LIBS                   : $LIBS
+CPPFLAGS               : $CPPFLAGS
+CPP                    : $CPP
+
+HEREDOC
+
+
+# Make backup if not already done.
+if [ ! -f "$SCRIPT_PATH/config.original" ];then
+  cp "$SCRIPT_PATH/config" "$SCRIPT_PATH/config.original"
+fi
+# Get a fresh copy from the backup.
+if [ -f "$SCRIPT_PATH/config.original" ];then
+  cp "$SCRIPT_PATH/config.original" "$SCRIPT_PATH/config"
+fi
+
+# Append all required variables to the end of 'config'
+
+cat <<HEREDOC >> "$SCRIPT_PATH/config"
+# ================================================================================
+# Variables added by ./configure:
+# ================================================================================
+# 'luasnmp' installation
+INSTALL_ROOT           = $PREFIX
+INSTALL_LIBNAME        = $LUASNMP_LIBNAME
+INSTALL_LIB            = $LUASNMP_LIBDIR
+INSTALL_LIBSUBDIR      = $LUASNMP_LIBSUBDIR
+INSTALL_LIBFILENAME    = $LUASNMP_LIBFILENAME
+INSTALL_SHARE          = $LUASNMP_SHAREDIR
+INSTALL_SHARENAME      = $LUASNMP_SHARENAME
+INSTALL_SHARENAMETRAPD = $LUASNMP_SHARENAMETRAPD
+INSTALL_DOC            = $LUASNMP_DOCDIR
+# Lua paths
+LUA                    = $LUA_PREFIX
+LV                     = $LUA_VERSION
+V                      = $LUA_VERSION_NUMERIC
+LUABIN                 = $LUA
+LUAINC                 = $LUA_INC
+LUALIB                 = $LUA_LIB
+LDFLAGS                = $LDFLAGS
+# Net-SNMP paths
+NETSNMP_CONFIG         = $NET_SNMP_CONFIG
+NETSNMP_LIB_DIR        = $NET_SNMP_CONFIG
+# Misc.
+EXT                    = $EXT
+# Targets
+LUASNMP_SO             = $LUASNMP_LIBNAME.$EXT.\$(VERSION)
+# ================================================================================
+HEREDOC
+
+# Only override LIBS if explicitly set.
+if [ -n "$LIBS" ];then
+  echo "LIBS            = $LIBS" >> "$SCRIPT_PATH/config"
+fi
+
+echo "Now either tweak 'config', or run 'make."
