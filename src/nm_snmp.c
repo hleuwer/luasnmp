@@ -2432,7 +2432,7 @@ static void nm_snmp_config_parser(const char *token, char *line)
 static int nm_snmp_init(lua_State *L){
   int i;
   struct config_line *cl;
-
+  int LUA_SNMP_MIBS;
   lua_ref = L;
 
   if (lua_isnil(L, 1)){
@@ -2442,7 +2442,7 @@ static int nm_snmp_init(lua_State *L){
 
   /* option allowing to NOT load mibs */
   lua_getglobal(L, "LUA_SNMP_MIBS");
-  int LUA_SNMP_MIBS = (int)(lua_isnil(L, -1) ||
+  LUA_SNMP_MIBS = (int)(lua_isnil(L, -1) ||
                             lua_toboolean(L, -1));
   lua_pop(L, 1);
 

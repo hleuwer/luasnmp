@@ -59,7 +59,10 @@ else
        LUALIB=$(LUA)/lib/lua
        LIBS=
     endif
-    NETSNMP_CONFIG=/usr/local/Cellar/net-snmp/5.9.4/bin/net-snmp-config
+    # Homebrew on x86
+    # NETSNMP_CONFIG=/usr/local/Cellar/net-snmp/5.9.4/bin/net-snmp-config
+    # Homebrew on Arm
+    NETSNMP_CONFIG=/opt/homebrew/opt/net-snmp/bin/net-snmp-config
     # net-snmp path - NetSNMP from MacPorts version 5.9
     # NETSNMP_CONFIG=/usr/bin/net-snmp-config
     # net-snmp path - MacOs built-in NetSNMP version 5.6
