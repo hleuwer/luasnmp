@@ -24,7 +24,7 @@ INSTALL_DATA = $(INSTALL) -m 0644
 INSTALL_COPY = cp -p -r
 
 # Luarocks stuff
-RV?=1.1.1-1
+RV?=1.1.2-1
 ROCKSPEC=luasnmp-$(RV).rockspec
 
 # == YOU PROBABLY DO NOT NEED TO CHANGE ANYTHING BELOW  =======================
